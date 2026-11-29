@@ -202,6 +202,9 @@ async fn start(
         )
         .await
     {
+        if err.is_cancelled() {
+            return Err(err);
+        }
         tracing::warn!(cluster_id, error = %err, "failed to apply bundle java override");
     }
 
@@ -310,7 +313,8 @@ async fn start(
     }
 
     let native_ok = crate::game::natives::native_java_ok(&version_info);
-    let required_major = version_info.java_version.as_ref().map(|v| v.major_version);
+    let required_major =
+        crate::clusters::java_override::effective_java_major(state, &cluster, &version_info).await;
     let pinned = state
         .java
         .runtime_for_profile(profile.java_path.as_deref())
@@ -511,6 +515,11 @@ async fn start(
     if let Some(auth_url) = account.authlib_url() {
         jvm_args.push(super::elyby::java_argument(state, auth_url).await?);
     }
+    match super::elyby::skin_argument(account).await {
+        Ok(Some(agent)) => jvm_args.push(agent),
+        Ok(None) => {}
+        Err(_) => tracing::warn!("Ely.by skin fallback unavailable"),
+    }
 
     let mut mc_args = arguments::minecraft_arguments(
         arg_map.get(&ArgumentType::Game).map(Vec::as_slice),
@@ -526,13 +535,6 @@ async fn start(
         profile.resolution.unwrap_or_default(),
         &java.os_arch,
     )?;
-    if account.authlib_url().is_some() {
-        for index in 1..mc_args.len() {
-            if mc_args[index - 1] == "--userType" {
-                mc_args[index] = "mojang".into();
-            }
-        }
-    }
     arguments::append_profile_game_arguments(
         &mut mc_args,
         profile.force_fullscreen,
